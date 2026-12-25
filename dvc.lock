@@ -1,0 +1,81 @@
+schema: '2.0'
+stages:
+  prepare:
+    cmd: python -m src.prepare
+    deps:
+    - path: src/prepare.py
+      hash: md5
+      md5: 9d37c64d3e09a1923bab43a1d8cc8139
+      size: 2849
+    params:
+      params.yaml:
+        data:
+          source: tickets
+          test_size: 0.2
+          seed: 42
+    outs:
+    - path: data/prepared
+      hash: md5
+      md5: 9ac91afaa48633cbe793ba4bc24f61ed.dir
+      size: 9273004
+      nfiles: 2
+  baseline:
+    cmd: python -m src.baseline
+    deps:
+    - path: data/prepared
+      hash: md5
+      md5: 9ac91afaa48633cbe793ba4bc24f61ed.dir
+      size: 9273004
+      nfiles: 2
+    - path: src/baseline.py
+      hash: md5
+      md5: 6a40a021053bfc46b9f909a988d6a352
+      size: 1568
+    outs:
+    - path: metrics/baseline.json
+      hash: md5
+      md5: 68d26e61f4dfe93f0057a3d88a83d412
+      size: 110
+  train:
+    cmd: python -m src.train
+    deps:
+    - path: data/prepared
+      hash: md5
+      md5: 9ac91afaa48633cbe793ba4bc24f61ed.dir
+      size: 9273004
+      nfiles: 2
+    - path: src/features.py
+      hash: md5
+      md5: 0b3ffb8d3b1b16e9832b5d86c966d10c
+      size: 2188
+    - path: src/model.py
+      hash: md5
+      md5: e8ebc75f6fc6c1d0b8b4aedd3e5689ca
+      size: 1221
+    - path: src/train.py
+      hash: md5
+      md5: 4a90ad0949324e03b636d741f49193e5
+      size: 11596
+    params:
+      params.yaml:
+        features:
+          ngrams: 2
+          min_count: 2
+          buckets: 200000
+        train:
+          dim: 50
+          epochs: 10
+          lr: 0.5
+          batch_size: 32
+          seed: 42
+          class_weighting: false
+    outs:
+    - path: metrics/fasttext.json
+      hash: md5
+      md5: a8da3e709e15db1c9f8d6848ae348af7
+      size: 237
+    - path: models
+      hash: md5
+      md5: 750a84fc5054b2de1ce37cd86c6247b6.dir
+      size: 81858434
+      nfiles: 5

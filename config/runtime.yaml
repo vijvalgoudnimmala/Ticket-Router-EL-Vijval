@@ -1,0 +1,40 @@
+project:
+  name: ticketrouter
+  root: /content/ticketrouter
+
+github:
+  repository: https://github.com/scott2srikanth1/ticketrouter
+  branch: main
+
+services:
+  backend:
+    host: 0.0.0.0
+    port: 8000
+    health_endpoint: /health
+
+  frontend:
+    host: 0.0.0.0
+    port: 5173
+
+  mlflow:
+    host: 0.0.0.0
+    port: 5000
+    experiment: ticket-router
+    registered_model: ticketrouter-classifier
+
+storage:
+  drive_root: /content/drive/MyDrive
+  dvc_remote: /content/drive/MyDrive/ticketrouter-dvc
+  mlflow_database: /content/drive/MyDrive/ticketrouter-mlflow/mlflow.db
+  mlflow_artifacts: /content/drive/MyDrive/ticketrouter-mlflow/artifacts
+
+model:
+  directory: models
+  config: models/config.json
+  weights: models/model.pt
+  featurizer: models/featurizer.json
+
+runtime:
+  directory: runtime
+  logs: runtime/logs
+  urls: runtime/urls.json
