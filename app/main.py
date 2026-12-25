@@ -31,6 +31,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "https://ticket-router-el-vijval.onrender.com",
         origin.strip()
         for origin in os.getenv(
             "TICKETROUTER_CORS_ORIGINS",
