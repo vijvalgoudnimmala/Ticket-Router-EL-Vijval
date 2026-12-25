@@ -120,6 +120,6 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.sha }}
+            ghcr.io/vijvalgoudnimmala/ticket-router-el-vijval:latest
+            ghcr.io/vijvalgoudnimmala/ticket-router-el-vijval:${{ github.sha }}
 
