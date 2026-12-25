@@ -31,11 +31,10 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "https://ticket-router-el-vijval.onrender.com",
         origin.strip()
         for origin in os.getenv(
             "TICKETROUTER_CORS_ORIGINS",
-            "http://127.0.0.1:5173,http://localhost:5173"
+            "http://127.0.0.1:5173,http://localhost:5173,https://ticket-router-el-vijval.onrender.com"
         ).split(",")
         if origin.strip()
     ],
