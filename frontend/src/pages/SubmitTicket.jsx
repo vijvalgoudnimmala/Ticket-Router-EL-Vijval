@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CheckCircle2, Lock, Send } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckCircle2, Lock, Send, Sparkles } from "lucide-react";
 
 const API_BASE =
   import.meta.env.VITE_API_URL || "https://ticketrouter-api-vijval.onrender.com";
@@ -15,27 +15,54 @@ export default function SubmitTicket({ token, user, onTrack }) {
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("Medium");
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [created, setCreated] = useState(null);
 
+  // Live AI Routing Preview state
+  const [preview, setPreview] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+
   const customerName = user?.name || "Customer";
   const customerEmail = user?.email || "";
 
-  function openConfirm(e) {
+  useEffect(() => {
+    const combined = `${subject} ${description}`.trim();
+    if (combined.length < 8) {
+      setPreview(null);
+      setPreviewing(false);
+      return;
+    }
+
+    setPreviewing(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/predict-preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subject: subject.trim(), description: description.trim() }),
+        });
+        if (!res.ok) throw new Error("Preview unavailable");
+        const data = await res.json();
+        setPreview(data);
+      } catch {
+        setPreview(null);
+      } finally {
+        setPreviewing(false);
+      }
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [subject, description]);
+
+  async function handleSubmit(e) {
     e.preventDefault();
     setError("");
     if (subject.trim().length < 3 || description.trim().length < 5) {
       setError("Please enter a subject (3+ chars) and description (5+ chars).");
       return;
     }
-    setConfirmOpen(true);
-  }
-
-  async function confirmAndSubmit() {
     setSubmitting(true);
-    setError("");
     try {
       const res = await fetch(`${API_BASE}/api/tickets`, {
         method: "POST",
@@ -54,20 +81,19 @@ export default function SubmitTicket({ token, user, onTrack }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `Failed (${res.status})`);
       setCreated(data);
-      setConfirmOpen(false);
       setSubject("");
       setDescription("");
       setPriority("Medium");
+      setPreview(null);
     } catch (err) {
       setError(err.message);
-      setConfirmOpen(false);
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div style={{ maxWidth: "700px", display: "flex", flexDirection: "column", gap: "16px" }}>
+    <div style={{ maxWidth: "720px", display: "flex", flexDirection: "column", gap: "16px" }}>
       {created && (
         <div
           style={{
@@ -85,27 +111,23 @@ export default function SubmitTicket({ token, user, onTrack }) {
             Ticket Submitted — {created.ticket_number}
           </div>
           <p style={{ margin: 0, fontSize: "13.5px", color: "#065f46" }}>
-            Auto-routed to <strong>{created.assigned_queue}</strong> ({Math.round((created.confidence || 0) * 100)}% confidence · {created.sla_hours}h SLA).
+            Auto-routed to <strong>{created.assigned_queue}</strong> queue ({Math.round((created.confidence || 0) * 100)}% confidence · awaiting agent claim).
           </p>
           <div style={{ display: "flex", gap: "10px", marginTop: "4px" }}>
             {onTrack && (
-              <button
-                type="button"
-                onClick={() => onTrack(created.ticket_number)}
-                style={btnPrimary}
-              >
+              <button type="button" onClick={() => onTrack(created.ticket_number)} style={btnPrimary}>
                 Track {created.ticket_number} →
               </button>
             )}
             <button type="button" onClick={() => setCreated(null)} style={btnSecondary}>
-              Submit Another
+              Dismiss
             </button>
           </div>
         </div>
       )}
 
       <form
-        onSubmit={openConfirm}
+        onSubmit={handleSubmit}
         style={{
           background: "#fff",
           border: "1px solid #e6ebf2",
@@ -168,6 +190,72 @@ export default function SubmitTicket({ token, user, onTrack }) {
           />
         </label>
 
+        {/* Live AI Routing Preview Card */}
+        {(previewing || preview) && (
+          <div
+            style={{
+              background: "#f8fafc",
+              border: "1px solid #dbeafe",
+              borderRadius: "12px",
+              padding: "14px 16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", fontWeight: 700, color: "#1d4ed8" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <Sparkles size={14} /> Live AI Routing Preview
+              </span>
+              <span style={{ color: "#64748b", fontWeight: 500 }}>
+                {previewing
+                  ? "Analyzing..."
+                  : preview?.inference_latency_ms
+                  ? `${preview.inference_latency_ms.toFixed(2)} ms`
+                  : "Ready"}
+              </span>
+            </div>
+
+            {preview && !previewing && (
+              <>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", fontSize: "13px" }}>
+                  <span style={{ color: "#334155" }}>Predicted Queue:</span>
+                  <strong style={{ color: "#0b1220" }}>{preview.assigned_queue}</strong>
+                  <span
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: 600,
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                      background: preview.needs_review ? "#fef3c7" : "#ecfdf5",
+                      color: preview.needs_review ? "#b45309" : "#047857",
+                      border: `1px solid ${preview.needs_review ? "#fde68a" : "#a7f3d0"}`,
+                    }}
+                  >
+                    {preview.needs_review
+                      ? "Low confidence → Manual Review"
+                      : `${Math.round((preview.confidence || 0) * 100)}% confident`}
+                  </span>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                  {(preview.top_predictions || []).slice(0, 2).map((p, idx) => {
+                    const pct = Math.round((p.probability ?? p.confidence ?? 0) * 100);
+                    return (
+                      <div key={idx} style={{ display: "grid", gridTemplateColumns: "130px 1fr 40px", alignItems: "center", gap: "8px", fontSize: "12px" }}>
+                        <span style={{ color: "#334155", fontWeight: idx === 0 ? 600 : 400 }}>{p.queue || p.label}</span>
+                        <div style={{ height: "6px", borderRadius: "99px", background: "#e2e8f0", overflow: "hidden" }}>
+                          <div style={{ width: `${pct}%`, height: "100%", borderRadius: "99px", background: idx === 0 ? "#2563eb" : "#94a3b8", transition: "width 0.3s ease" }} />
+                        </div>
+                        <span style={{ color: "#64748b", textAlign: "right" }}>{pct}%</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {error && (
           <div style={{ padding: "10px 12px", borderRadius: "9px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "13px" }}>
             {error}
@@ -175,39 +263,15 @@ export default function SubmitTicket({ token, user, onTrack }) {
         )}
 
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
-          <button type="submit" style={{ ...btnPrimary, display: "inline-flex", alignItems: "center", gap: "8px" }}>
-            <Send size={15} /> Review &amp; Confirm Submit
+          <button
+            type="submit"
+            disabled={submitting}
+            style={{ ...btnPrimary, display: "inline-flex", alignItems: "center", gap: "8px" }}
+          >
+            <Send size={15} /> {submitting ? "Submitting..." : "Submit Ticket"}
           </button>
         </div>
       </form>
-
-      {/* Confirmation Modal */}
-      {confirmOpen && (
-        <div style={modalBg}>
-          <div style={modalCard}>
-            <span style={{ fontSize: "11px", fontWeight: 700, color: "#2563eb", letterSpacing: "0.08em", textTransform: "uppercase" }}>
-              Confirm Ticket Submission
-            </span>
-            <h3 style={{ margin: "6px 0 12px", color: "#0b1220", fontSize: "18px" }}>
-              Ready to submit this request?
-            </h3>
-            <div style={confirmBox}>
-              <div><strong>From:</strong> {customerName} ({customerEmail})</div>
-              <div><strong>Priority:</strong> {priority} ({SLA_LABEL[priority]})</div>
-              <div><strong>Subject:</strong> {subject}</div>
-              <div style={{ color: "#475569", marginTop: "4px" }}>{description}</div>
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "16px" }}>
-              <button type="button" onClick={() => setConfirmOpen(false)} style={btnSecondary}>
-                Edit
-              </button>
-              <button type="button" disabled={submitting} onClick={confirmAndSubmit} style={btnPrimary}>
-                {submitting ? "Submitting..." : "Confirm & Submit →"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -222,22 +286,10 @@ const readonlyStyle = {
   ...inputStyle, background: "#f1f5f9", color: "#475569", cursor: "not-allowed",
 };
 const btnPrimary = {
-  padding: "10px 16px", borderRadius: "9px", border: "none",
+  padding: "10px 18px", borderRadius: "9px", border: "none",
   background: "#2563eb", color: "#fff", fontSize: "13.5px", fontWeight: 600, cursor: "pointer",
 };
 const btnSecondary = {
   padding: "10px 14px", borderRadius: "9px", border: "1px solid #cbd5e1",
   background: "#fff", color: "#334155", fontSize: "13px", fontWeight: 600, cursor: "pointer",
-};
-const modalBg = {
-  position: "fixed", inset: 0, background: "rgba(15,23,42,0.45)",
-  display: "flex", alignItems: "center", justifyContent: "center", padding: "16px", zIndex: 50,
-};
-const modalCard = {
-  width: "100%", maxWidth: "460px", background: "#fff", borderRadius: "16px",
-  padding: "24px", boxShadow: "0 24px 60px rgba(15,23,42,0.2)",
-};
-const confirmBox = {
-  background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "10px",
-  padding: "12px 14px", fontSize: "13px", color: "#0f172a", display: "flex", flexDirection: "column", gap: "5px",
 };
