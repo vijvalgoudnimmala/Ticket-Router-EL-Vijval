@@ -74,6 +74,7 @@ function App() {
   const [trackRef, setTrackRef] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [quickTickets, setQuickTickets] = useState([]);
 
   useEffect(() => {
@@ -83,12 +84,14 @@ function App() {
     setActivePage(navigation[allowed[0]][0].label);
   }, [user]);
 
-  // Global Cmd+K / Ctrl+K shortcut
+  // Global Cmd+K / Ctrl+K shortcut & Escape to close dialogs
   useEffect(() => {
     function onKeyDown(e) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
+      } else if (e.key === "Escape") {
+        setConfirmLogout(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -113,14 +116,14 @@ function App() {
     setToken(nextToken);
   };
 
-  // Direct logout — NO confirm dialog
-  const handleLogout = () => {
+  const executeLogout = () => {
     localStorage.removeItem("tr_token");
     localStorage.removeItem("tr_user");
     setUser(null);
     setToken("");
     setTrackRef("");
     setPaletteOpen(false);
+    setConfirmLogout(false);
   };
 
   const handleRoleChange = (event) => {
@@ -156,6 +159,112 @@ function App() {
         onTrack={openTracker}
         tickets={quickTickets}
       />
+
+      {/* Confirm Logout Dialog Panel */}
+      {confirmLogout && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="logout-dialog-title"
+          onClick={() => setConfirmLogout(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1000,
+            background: "rgba(11, 18, 32, 0.45)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: "400px",
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "16px",
+              padding: "24px",
+              boxShadow: "0 20px 50px rgba(15, 23, 42, 0.18)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "14px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <div
+                style={{
+                  width: "40px",
+                  height: "40px",
+                  borderRadius: "12px",
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#dc2626",
+                  flexShrink: 0,
+                }}
+              >
+                <LogOut size={19} />
+              </div>
+              <div>
+                <h3
+                  id="logout-dialog-title"
+                  style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0b1220" }}
+                >
+                  Log out of TicketRouter?
+                </h3>
+                <p style={{ margin: "2px 0 0", fontSize: "13px", color: "#64748b" }}>
+                  Signed in as {user.email || user.name}
+                </p>
+              </div>
+            </div>
+
+            <p style={{ margin: 0, fontSize: "13.5px", color: "#334155", lineHeight: 1.5 }}>
+              You will be returned to the sign-in screen. Your saved tickets and audit history will remain safe in the database.
+            </p>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "6px" }}>
+              <button
+                type="button"
+                onClick={() => setConfirmLogout(false)}
+                style={{
+                  padding: "9px 16px",
+                  borderRadius: "9px",
+                  border: "1px solid #cbd5e1",
+                  background: "#fff",
+                  color: "#334155",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={executeLogout}
+                style={{
+                  padding: "9px 18px",
+                  borderRadius: "9px",
+                  border: "none",
+                  background: "#dc2626",
+                  color: "#fff",
+                  fontSize: "13.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Yes, Log out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
@@ -233,8 +342,9 @@ function App() {
               </div>
             </div>
             <button
-              onClick={handleLogout}
+              onClick={() => setConfirmLogout(true)}
               title="Log out"
+              aria-label="Log out"
               style={{
                 background: "transparent",
                 border: "none",
