@@ -1,15 +1,18 @@
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.database import IS_SQLITE, Ticket, get_db, init_db
+from app.database import IS_SQLITE, Ticket, User, get_db, init_db
 from app.predictor import TicketPredictor
 
 CONFIDENCE_THRESHOLD = 0.60
@@ -24,6 +27,80 @@ AVAILABLE_AGENTS = [
 ]
 ALLOWED_STATUSES = ["Open", "In Progress", "Pending", "Resolved", "Closed"]
 ALLOWED_PRIORITIES = ["Low", "Medium", "High", "Urgent"]
+
+AUTH_SECRET = os.getenv("AUTH_SECRET", "ticketrouter-change-this-secret").encode()
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@ticketrouter.app").strip().lower()
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin@1234")
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000)
+    return f"{salt}:{dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        salt, digest = stored.split(":", 1)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000)
+        return hmac.compare_digest(dk.hex(), digest)
+    except Exception:
+        return False
+
+
+def create_token(user: User) -> str:
+    payload = base64.urlsafe_b64encode(
+        json.dumps(
+            {"id": user.id, "email": user.email, "role": user.role, "name": user.name}
+        ).encode()
+    ).decode()
+    sig = hmac.new(AUTH_SECRET, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def decode_token(authorization: str | None) -> dict | None:
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        payload, sig = token.split(".", 1)
+        expected = hmac.new(AUTH_SECRET, payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        return json.loads(base64.urlsafe_b64decode(payload.encode()).decode())
+    except Exception:
+        return None
+
+
+def require_user(authorization: str | None = Header(default=None)) -> dict:
+    user = decode_token(authorization)
+    if not user:
+        raise HTTPException(status_code=401, detail="Please log in to continue")
+    return user
+
+
+def require_staff(user: dict = Depends(require_user)) -> dict:
+    if user.get("role") not in ["Admin", "Manager", "Agent"]:
+        raise HTTPException(status_code=403, detail="Admin, Manager, or Agent access required")
+    return user
+
+
+def seed_admin():
+    db = next(get_db())
+    try:
+        existing = db.query(User).filter(User.email == ADMIN_EMAIL).first()
+        if not existing:
+            db.add(
+                User(
+                    name="Vijval (Admin)",
+                    email=ADMIN_EMAIL,
+                    password_hash=hash_password(ADMIN_PASSWORD),
+                    role="Admin",
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
 
 
 def serialize_ticket(row: Ticket) -> dict:
@@ -54,14 +131,15 @@ def serialize_ticket(row: Ticket) -> dict:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    seed_admin()
     app.state.predictor = TicketPredictor()
     yield
 
 
 app = FastAPI(
     title="TicketRouter API",
-    description="AI-powered customer support ticket management",
-    version="2.0.0",
+    description="AI-powered customer support ticket management with Auth & RBAC",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -79,6 +157,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class SignupRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
 
 
 class TicketCreate(BaseModel):
@@ -107,15 +196,63 @@ def health():
     }
 
 
+@app.post("/api/auth/signup", status_code=201)
+def signup(body: SignupRequest, db: Session = Depends(get_db)):
+    email = body.email.strip().lower()
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(status_code=409, detail="Email already registered")
+    user = User(
+        name=body.name.strip(),
+        email=email,
+        password_hash=hash_password(body.password),
+        role="Customer",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {
+        "token": create_token(user),
+        "user": {"id": user.id, "name": user.name, "email": user.email, "role": user.role},
+    }
+
+
+@app.post("/api/auth/login")
+def login(body: LoginRequest, db: Session = Depends(get_db)):
+    email = body.email.strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return {
+        "token": create_token(user),
+        "user": {"id": user.id, "name": user.name, "email": user.email, "role": user.role},
+    }
+
+
+@app.get("/api/auth/me")
+def me(user: dict = Depends(require_user)):
+    return {"user": user}
+
+
 @app.get("/api/agents")
 def list_agents():
     return {"agents": AVAILABLE_AGENTS}
 
 
 @app.post("/api/tickets", status_code=201)
-def create_ticket(ticket: TicketCreate, db: Session = Depends(get_db)):
+def create_ticket(
+    ticket: TicketCreate,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
     if ticket.priority not in ALLOWED_PRIORITIES:
         raise HTTPException(status_code=400, detail="Invalid priority")
+
+    auth_user = decode_token(authorization)
+    customer_email = ticket.customer_email.strip().lower()
+    customer_name = ticket.customer_name.strip()
+    if auth_user and auth_user.get("role") == "Customer":
+        customer_email = auth_user["email"]
+        customer_name = auth_user.get("name") or customer_name
 
     prediction = app.state.predictor.predict(ticket.subject + " " + ticket.description)
     needs_review = prediction["confidence"] < CONFIDENCE_THRESHOLD
@@ -124,8 +261,8 @@ def create_ticket(ticket: TicketCreate, db: Session = Depends(get_db)):
     row = Ticket(
         subject=ticket.subject.strip(),
         description=ticket.description.strip(),
-        customer_name=ticket.customer_name.strip(),
-        customer_email=ticket.customer_email.strip(),
+        customer_name=customer_name,
+        customer_email=customer_email,
         priority=ticket.priority,
         status="Open",
         predicted_queue=prediction["predicted_queue"],
@@ -144,7 +281,6 @@ def create_ticket(ticket: TicketCreate, db: Session = Depends(get_db)):
     row.ticket_number = f"TKT-{row.id:06d}"
     db.commit()
     db.refresh(row)
-
     return serialize_ticket(row)
 
 
@@ -154,9 +290,14 @@ def list_tickets(
     queue: str | None = None,
     agent: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
     q = db.query(Ticket)
+    auth_user = decode_token(authorization)
+    if auth_user and auth_user.get("role") == "Customer":
+        q = q.filter(Ticket.customer_email == auth_user["email"])
+
     if status:
         q = q.filter(Ticket.status == status)
     if queue:
@@ -170,15 +311,27 @@ def list_tickets(
 
 
 @app.get("/api/tickets/{ticket_id}")
-def get_ticket(ticket_id: int, db: Session = Depends(get_db)):
+def get_ticket(
+    ticket_id: int,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
     row = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Ticket not found")
+    auth_user = decode_token(authorization)
+    if auth_user and auth_user.get("role") == "Customer" and row.customer_email != auth_user["email"]:
+        raise HTTPException(status_code=403, detail="You can only view your own tickets")
     return serialize_ticket(row)
 
 
 @app.patch("/api/tickets/{ticket_id}")
-def update_ticket(ticket_id: int, update: TicketUpdate, db: Session = Depends(get_db)):
+def update_ticket(
+    ticket_id: int,
+    update: TicketUpdate,
+    user: dict = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
     changes = update.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(status_code=400, detail="No updates provided")
@@ -208,7 +361,11 @@ def update_ticket(ticket_id: int, update: TicketUpdate, db: Session = Depends(ge
 
 
 @app.delete("/api/tickets/{ticket_id}", status_code=204)
-def delete_ticket(ticket_id: int, db: Session = Depends(get_db)):
+def delete_ticket(
+    ticket_id: int,
+    user: dict = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
     row = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Ticket not found")
