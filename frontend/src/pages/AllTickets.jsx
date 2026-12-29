@@ -1,209 +1,301 @@
-
 import { useEffect, useMemo, useState } from "react";
-import {
-  RefreshCw, Search, AlertCircle, ChevronDown, ChevronUp,
-  Ticket, User, Mail, CalendarDays
-} from "lucide-react";
-import { getTickets } from "../services/api";
 
-const STATUSES = ["Open", "In Progress", "Pending", "Resolved", "Closed"];
-const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
+const API_BASE =
+  import.meta.env.VITE_API_URL || "https://ticketrouter-api-vijval.onrender.com";
 
-export default function AllTickets() {
+const DEFAULT_AGENTS = [
+  "Unassigned",
+  "Vijval (Manager)",
+  "Tech Support Lead",
+  "IT Support Agent",
+  "Billing Specialist",
+  "Product Specialist",
+  "Customer Success",
+];
+
+const STATUS_BADGE = {
+  Open: { bg: "#eff6ff", color: "#1d4ed8", border: "#dbeafe" },
+  "In Progress": { bg: "#fef3c7", color: "#b45309", border: "#fde68a" },
+  Pending: { bg: "#ffedd5", color: "#c2410c", border: "#fed7aa" },
+  Resolved: { bg: "#ecfdf5", color: "#047857", border: "#a7f3d0" },
+  Closed: { bg: "#f1f5f9", color: "#475569", border: "#cbd5e1" },
+};
+
+export default function AllTickets({ token, isStaff }) {
   const [tickets, setTickets] = useState([]);
+  const [agents, setAgents] = useState(DEFAULT_AGENTS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [busyId, setBusyId] = useState(null);
+  const [statusFilter, setStatusFilter] = useState("All");
   const [search, setSearch] = useState("");
-  const [queue, setQueue] = useState("All");
-  const [status, setStatus] = useState("All");
-  const [priority, setPriority] = useState("All");
-  const [selected, setSelected] = useState(null);
+  const [resolving, setResolving] = useState(null);
+  const [resolutionNote, setResolutionNote] = useState("");
 
-  async function loadTickets() {
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+
+  async function loadAll() {
     setLoading(true);
     setError("");
     try {
-      const data = await getTickets({ limit: 200 });
-      setTickets(data.tickets || []);
+      const [tRes, aRes] = await Promise.all([
+        fetch(`${API_BASE}/api/tickets?limit=100`, { headers: authHeaders }),
+        fetch(`${API_BASE}/api/agents`).catch(() => null),
+      ]);
+      if (!tRes.ok) throw new Error(`API returned ${tRes.status}`);
+      const tData = await tRes.json();
+      setTickets(tData.tickets || []);
+      if (aRes && aRes.ok) {
+        const aData = await aRes.json();
+        if (Array.isArray(aData.agents)) setAgents(aData.agents);
+      }
     } catch (err) {
-      setError(err.response?.data?.detail || err.message || "Unable to load tickets.");
+      setError(`Could not load tickets: ${err.message}`);
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    loadTickets();
-  }, []);
+    loadAll();
+  }, [token]);
 
-  const queues = useMemo(
-    () => [...new Set(tickets.map(t => t.assigned_queue).filter(Boolean))].sort(),
-    [tickets]
-  );
-
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase();
-
-    return tickets.filter(t => {
-      const matchesSearch = !term || [
-        t.ticket_number, t.subject, t.customer_name,
-        t.customer_email, t.description
-      ].some(value => String(value || "").toLowerCase().includes(term));
-
-      return matchesSearch &&
-        (queue === "All" || t.assigned_queue === queue) &&
-        (status === "All" || t.status === status) &&
-        (priority === "All" || t.priority === priority);
-    });
-  }, [tickets, search, queue, status, priority]);
-
-  function formatDate(value) {
-    if (!value) return "—";
-    return new Date(value.replace(" ", "T") + "Z").toLocaleString("en-IN");
+  async function patchTicket(id, body) {
+    setBusyId(id);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/tickets/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `Update failed (${res.status})`);
+      setTickets((prev) => prev.map((t) => (t.id === id ? data : t)));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
   }
 
+  async function deleteTicket(id) {
+    if (!window.confirm(`Delete ticket #${id} permanently?`)) return;
+    setBusyId(id);
+    setError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/tickets/${id}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      if (!res.ok && res.status !== 204) throw new Error(`Delete failed (${res.status})`);
+      setTickets((prev) => prev.filter((t) => t.id !== id));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function submitResolution(e) {
+    e.preventDefault();
+    if (!resolving) return;
+    await patchTicket(resolving.id, {
+      status: "Resolved",
+      resolution_note: resolutionNote.trim() || "Resolved by support team.",
+      assigned_agent:
+        resolving.assigned_agent === "Unassigned" ? "Vijval (Manager)" : resolving.assigned_agent,
+    });
+    setResolving(null);
+    setResolutionNote("");
+  }
+
+  const filtered = useMemo(() => {
+    return tickets.filter((t) => {
+      if (statusFilter !== "All" && t.status !== statusFilter) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        const hay = `${t.ticket_number || ""} ${t.subject} ${t.description} ${t.customer_name} ${t.assigned_queue}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [tickets, statusFilter, search]);
+
   return (
-    <div className="all-tickets-page">
-      <div className="dashboard-heading">
-        <div>
-          <span className="eyebrow">SUPPORT OPERATIONS</span>
-          <h2>All Tickets</h2>
-          <p>View and track customer support requests across all queues.</p>
-        </div>
-        <button className="refresh-button" onClick={loadTickets} disabled={loading}>
-          <RefreshCw size={15} className={loading ? "spin" : ""} />
+    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search ticket number, subject, customer, queue..."
+          style={{ ...controlStyle, flex: 1, minWidth: "220px" }}
+        />
+        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={controlStyle}>
+          <option value="All">All Statuses</option>
+          {["Open", "In Progress", "Pending", "Resolved", "Closed"].map((s) => (
+            <option key={s} value={s}>{s}</option>
+          ))}
+        </select>
+        <button onClick={loadAll} style={btnStyle("#ffffff", "#1e293b", "#cbd5e1")}>
           Refresh
         </button>
       </div>
 
-      <div className="ticket-list-summary">
-        <div>
-          <Ticket size={19} />
-          <span><strong>{tickets.length}</strong> total tickets loaded</span>
+      {error && (
+        <div style={{ padding: "10px 14px", borderRadius: "9px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "13px" }}>
+          {error}
         </div>
-        <span>{filtered.length} matching tickets</span>
-      </div>
+      )}
 
-      <section className="content-card all-tickets-card">
-        <div className="ticket-filters">
-          <div className="ticket-search">
-            <Search size={17} />
-            <input
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              placeholder="Search ticket, subject, customer..."
-            />
-          </div>
+      {loading ? (
+        <div style={cardStyle}>Loading tickets from PostgreSQL...</div>
+      ) : filtered.length === 0 ? (
+        <div style={{ ...cardStyle, textAlign: "center", color: "#64748b" }}>No tickets found.</div>
+      ) : (
+        filtered.map((t) => {
+          const badge = STATUS_BADGE[t.status] || STATUS_BADGE.Open;
+          return (
+            <div key={t.id} style={{ ...cardStyle, display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "16px" }}>
+              <div style={{ flex: "1 1 320px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>
+                    {t.ticket_number || `#${t.id}`}
+                  </span>
+                  <span style={{ fontSize: "11.5px", fontWeight: 600, padding: "2px 9px", borderRadius: "999px", background: badge.bg, color: badge.color, border: `1px solid ${badge.border}` }}>
+                    {t.status}
+                  </span>
+                  <span style={{ fontSize: "11.5px", fontWeight: 500, padding: "2px 8px", borderRadius: "6px", background: "#f1f5f9", color: "#334155" }}>
+                    {t.assigned_queue} · <strong style={{ color: "#2563eb" }}>{Math.round((t.confidence || 0) * 100)}%</strong>
+                  </span>
+                  <span style={{ fontSize: "12px", color: "#64748b" }}>{t.priority}</span>
+                </div>
 
-          <select value={queue} onChange={e => setQueue(e.target.value)}>
-            <option value="All">All queues</option>
-            {queues.map(q => <option key={q} value={q}>{q}</option>)}
-          </select>
+                <h3 style={{ margin: 0, fontSize: "15px", color: "#0b1220" }}>{t.subject}</h3>
+                <p style={{ margin: 0, fontSize: "13px", color: "#475569", lineHeight: 1.5 }}>{t.description}</p>
+                <span style={{ fontSize: "12px", color: "#64748b" }}>
+                  Customer: {t.customer_name} ({t.customer_email}) · Agent: {t.assigned_agent || "Unassigned"}
+                </span>
 
-          <select value={status} onChange={e => setStatus(e.target.value)}>
-            <option value="All">All statuses</option>
-            {STATUSES.map(s => <option key={s}>{s}</option>)}
-          </select>
+                {t.resolution_note && (
+                  <div style={{ marginTop: "6px", padding: "8px 10px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "12px" }}>
+                    <strong>Resolution:</strong> {t.resolution_note}
+                  </div>
+                )}
+              </div>
 
-          <select value={priority} onChange={e => setPriority(e.target.value)}>
-            <option value="All">All priorities</option>
-            {PRIORITIES.map(p => <option key={p}>{p}</option>)}
-          </select>
-        </div>
+              {isStaff && (
+                <div style={{ width: "210px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <label style={{ fontSize: "10.5px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                    Assign Agent
+                    <select
+                      disabled={busyId === t.id}
+                      value={t.assigned_agent || "Unassigned"}
+                      onChange={(e) => patchTicket(t.id, { assigned_agent: e.target.value })}
+                      style={{ ...controlStyle, width: "100%", marginTop: "4px" }}
+                    >
+                      {agents.map((a) => (
+                        <option key={a} value={a}>{a}</option>
+                      ))}
+                    </select>
+                  </label>
 
-        {error && (
-          <div className="dashboard-error">
-            <AlertCircle size={18} /> {error}
-            <button onClick={loadTickets}>Retry</button>
-          </div>
-        )}
-
-        {loading ? (
-          <div className="dashboard-loading">
-            <RefreshCw size={20} className="spin" /> Loading tickets...
-          </div>
-        ) : (
-          <div className="table-scroll">
-            <table className="ticket-table all-tickets-table">
-              <thead>
-                <tr>
-                  <th>Ticket</th>
-                  <th>Customer / Subject</th>
-                  <th>Assigned Queue</th>
-                  <th>Priority</th>
-                  <th>Status</th>
-                  <th>AI Confidence</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map(ticket => (
-                  <tr key={ticket.id}>
-                    <td className="ticket-number">{ticket.ticket_number}</td>
-                    <td>
-                      <strong>{ticket.subject}</strong>
-                      <span className="table-secondary">{ticket.customer_name}</span>
-                    </td>
-                    <td>{ticket.assigned_queue || "Unassigned"}</td>
-                    <td>
-                      <span className={`priority priority-${(ticket.priority || "medium").toLowerCase()}`}>
-                        {ticket.priority}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`ticket-status status-${(ticket.status || "open").toLowerCase().replaceAll(" ", "-")}`}>
-                        {ticket.status}
-                      </span>
-                    </td>
-                    <td>{ticket.confidence == null ? "—" : `${(ticket.confidence * 100).toFixed(1)}%`}</td>
-                    <td>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    {t.status !== "Resolved" ? (
                       <button
-                        className="ticket-details-button"
-                        onClick={() => setSelected(selected?.id === ticket.id ? null : ticket)}
+                        disabled={busyId === t.id}
+                        onClick={() => {
+                          setResolving(t);
+                          setResolutionNote(t.resolution_note || "");
+                        }}
+                        style={{ ...btnStyle("#ecfdf5", "#047857", "#a7f3d0"), flex: 1 }}
                       >
-                        {selected?.id === ticket.id ? "Hide" : "View"}
-                        {selected?.id === ticket.id ? <ChevronUp size={14}/> : <ChevronDown size={14}/>}
+                        Resolve
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    ) : (
+                      <button
+                        disabled={busyId === t.id}
+                        onClick={() => patchTicket(t.id, { status: "Open" })}
+                        style={{ ...btnStyle("#f8fafc", "#334155", "#cbd5e1"), flex: 1 }}
+                      >
+                        Reopen
+                      </button>
+                    )}
+                    <button
+                      disabled={busyId === t.id}
+                      onClick={() => deleteTicket(t.id)}
+                      style={btnStyle("#fef2f2", "#b91c1c", "#fecaca")}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
 
-            {filtered.length === 0 && (
-              <div className="empty-state">
-                {tickets.length ? "No tickets match these filters." : "No tickets available yet."}
-              </div>
-            )}
-          </div>
-        )}
-
-        {selected && (
-          <div className="ticket-detail-panel">
-            <div className="card-heading">
-              <div>
-                <h3>{selected.ticket_number} — Ticket Details</h3>
-                <p>{selected.subject}</p>
-              </div>
-              <button className="ticket-details-button" onClick={() => setSelected(null)}>Close</button>
+      {resolving && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 50, padding: "16px" }}>
+          <form onSubmit={submitResolution} style={{ width: "100%", maxWidth: "420px", background: "#fff", borderRadius: "16px", padding: "22px", boxShadow: "0 24px 60px rgba(15,23,42,0.2)", display: "flex", flexDirection: "column", gap: "12px" }}>
+            <div>
+              <span style={{ fontSize: "11px", fontWeight: 700, color: "#2563eb", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                Resolve {resolving.ticket_number || `#${resolving.id}`}
+              </span>
+              <h3 style={{ margin: "4px 0 0", color: "#0b1220", fontSize: "16px" }}>{resolving.subject}</h3>
             </div>
-            <div className="ticket-detail-grid">
-              <div><User size={15}/> <span><b>Customer</b>{selected.customer_name}</span></div>
-              <div><Mail size={15}/> <span><b>Email</b>{selected.customer_email}</span></div>
-              <div><CalendarDays size={15}/> <span><b>Created</b>{formatDate(selected.created_at)}</span></div>
+            <textarea
+              required
+              rows={4}
+              value={resolutionNote}
+              onChange={(e) => setResolutionNote(e.target.value)}
+              placeholder="Write how this ticket was resolved (visible to customer)..."
+              style={{ ...controlStyle, width: "100%", boxSizing: "border-box", resize: "vertical" }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button type="button" onClick={() => setResolving(null)} style={btnStyle("#f8fafc", "#334155", "#cbd5e1")}>
+                Cancel
+              </button>
+              <button type="submit" style={btnStyle("#2563eb", "#ffffff", "#2563eb")}>
+                Mark Resolved
+              </button>
             </div>
-            <div className="ticket-description">
-              <b>Description</b>
-              <p>{selected.description || "No description available."}</p>
-            </div>
-            <div className="ticket-detail-grid">
-              <div><span><b>Predicted queue</b>{selected.predicted_queue || "—"}</span></div>
-              <div><span><b>Assigned queue</b>{selected.assigned_queue || "—"}</span></div>
-              <div><span><b>Manual review</b>{selected.needs_review ? "Yes" : "No"}</span></div>
-            </div>
-          </div>
-        )}
-      </section>
+          </form>
+        </div>
+      )}
     </div>
   );
+}
+
+const cardStyle = {
+  background: "#ffffff",
+  border: "1px solid #e6ebf2",
+  borderRadius: "14px",
+  padding: "16px 18px",
+  color: "#0f172a",
+  boxShadow: "0 4px 14px rgba(15,23,42,0.03)",
+};
+
+const controlStyle = {
+  padding: "9px 11px",
+  borderRadius: "9px",
+  border: "1px solid #cbd5e1",
+  background: "#ffffff",
+  color: "#0f172a",
+  fontSize: "13px",
+  outline: "none",
+};
+
+function btnStyle(bg, color, border) {
+  return {
+    padding: "8px 12px",
+    borderRadius: "8px",
+    background: bg,
+    color,
+    border: `1px solid ${border}`,
+    fontSize: "12px",
+    fontWeight: 600,
+    cursor: "pointer",
+  };
 }
