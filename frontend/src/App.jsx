@@ -23,7 +23,11 @@ import SubmitTicket from "./pages/SubmitTicket";
 import TrackTicket from "./pages/TrackTicket";
 import AdminUsers from "./pages/AdminUsers";
 import AuthPage from "./pages/AuthPage";
+import CommandPalette from "./components/CommandPalette";
 import "./App.css";
+
+const API_BASE =
+  import.meta.env.VITE_API_URL || "https://ticketrouter-api-vijval.onrender.com";
 
 const navigation = {
   Manager: [
@@ -46,6 +50,13 @@ const navigation = {
   ],
 };
 
+function getAllowedWorkspaces(userRole) {
+  if (userRole === "Admin") return ["Manager", "Agent", "Customer"];
+  if (userRole === "Manager") return ["Manager", "Agent"];
+  if (userRole === "Agent") return ["Agent"];
+  return ["Customer"];
+}
+
 function App() {
   const [user, setUser] = useState(() => {
     try {
@@ -56,38 +67,65 @@ function App() {
   });
   const [token, setToken] = useState(() => localStorage.getItem("tr_token") || "");
   const isStaff = Boolean(user && ["Admin", "Manager", "Agent"].includes(user.role));
+  const allowedWorkspaces = user ? getAllowedWorkspaces(user.role) : ["Customer"];
 
-  const [role, setRole] = useState(isStaff ? "Manager" : "Customer");
-  const [activePage, setActivePage] = useState(
-    isStaff ? navigation.Manager[0].label : navigation.Customer[0].label
-  );
+  const [role, setRole] = useState(allowedWorkspaces[0]);
+  const [activePage, setActivePage] = useState(navigation[allowedWorkspaces[0]][0].label);
   const [trackRef, setTrackRef] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickTickets, setQuickTickets] = useState([]);
 
   useEffect(() => {
     if (!user) return;
-    const allowed = ["Admin", "Manager", "Agent"].includes(user.role);
-    const nextRole = allowed ? "Manager" : "Customer";
-    setRole(nextRole);
-    setActivePage(navigation[nextRole][0].label);
+    const allowed = getAllowedWorkspaces(user.role);
+    setRole(allowed[0]);
+    setActivePage(navigation[allowed[0]][0].label);
   }, [user]);
+
+  // Global Cmd+K / Ctrl+K shortcut
+  useEffect(() => {
+    function onKeyDown(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Refresh quick ticket list whenever Command Palette opens
+  useEffect(() => {
+    if (!paletteOpen || !token) return;
+    fetch(`${API_BASE}/api/tickets?limit=15`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.tickets) setQuickTickets(d.tickets);
+      })
+      .catch(() => {});
+  }, [paletteOpen, token]);
 
   const handleAuth = (nextUser, nextToken) => {
     setUser(nextUser);
     setToken(nextToken);
   };
 
+  // Direct logout — NO confirm dialog
   const handleLogout = () => {
     localStorage.removeItem("tr_token");
     localStorage.removeItem("tr_user");
     setUser(null);
     setToken("");
     setTrackRef("");
+    setPaletteOpen(false);
   };
 
   const handleRoleChange = (event) => {
-    if (!isStaff) return;
     const nextRole = event.target.value;
+    if (!allowedWorkspaces.includes(nextRole)) return;
     setRole(nextRole);
     setActivePage(navigation[nextRole][0].label);
   };
@@ -110,6 +148,15 @@ function App() {
 
   return (
     <div className="app-layout">
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        pages={navigation[role]}
+        onNavigate={(label) => setActivePage(label)}
+        onTrack={openTracker}
+        tickets={quickTickets}
+      />
+
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-icon">
@@ -126,20 +173,20 @@ function App() {
 
         <div className="workspace-label">WORKSPACE</div>
 
-        {isStaff ? (
+        {allowedWorkspaces.length > 1 ? (
           <div className="role-selector">
-            <label htmlFor="role-select">Current workspace</label>
+            <label htmlFor="role-select">Current workspace ({user.role})</label>
             <select id="role-select" value={role} onChange={handleRoleChange}>
-              <option>Manager</option>
-              <option>Agent</option>
-              <option>Customer</option>
+              {allowedWorkspaces.map((w) => (
+                <option key={w} value={w}>{w}</option>
+              ))}
             </select>
           </div>
         ) : (
           <div className="role-selector">
             <label>Account Role</label>
             <div style={{ padding: "8px 10px", fontSize: "13px", color: "#2563eb", fontWeight: 600 }}>
-              Customer Portal
+              {user.role} Portal
             </div>
           </div>
         )}
@@ -217,11 +264,18 @@ function App() {
           </div>
 
           <div className="topbar-actions">
-            <div className="search-box">
+            <button
+              type="button"
+              className="search-box"
+              onClick={() => setPaletteOpen(true)}
+              style={{ cursor: "pointer", border: "1px solid #e2e8f0", background: "#fff" }}
+            >
               <Search size={17} />
-              <input placeholder="Search tickets..." />
+              <span style={{ flex: 1, textAlign: "left", color: "#94a3b8", fontSize: "13.5px" }}>
+                Search or track ticket...
+              </span>
               <kbd>⌘ K</kbd>
-            </div>
+            </button>
             <button className="notification-button">
               <Bell size={19} />
               <span />
