@@ -1,17 +1,54 @@
-import os
 import json
+import os
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
-from app.database import get_connection, init_db
+from app.database import IS_SQLITE, Ticket, get_db, init_db
 from app.predictor import TicketPredictor
 
-
 CONFIDENCE_THRESHOLD = 0.60
+AVAILABLE_AGENTS = [
+    "Unassigned",
+    "Vijval (Manager)",
+    "Tech Support Lead",
+    "IT Support Agent",
+    "Billing Specialist",
+    "Product Specialist",
+    "Customer Success",
+]
+ALLOWED_STATUSES = ["Open", "In Progress", "Pending", "Resolved", "Closed"]
+ALLOWED_PRIORITIES = ["Low", "Medium", "High", "Urgent"]
+
+
+def serialize_ticket(row: Ticket) -> dict:
+    return {
+        "id": row.id,
+        "ticket_number": row.ticket_number,
+        "subject": row.subject,
+        "description": row.description,
+        "customer_name": row.customer_name,
+        "customer_email": row.customer_email,
+        "priority": row.priority,
+        "status": row.status,
+        "predicted_queue": row.predicted_queue,
+        "confidence": row.confidence,
+        "top_predictions": json.loads(row.top_predictions or "[]"),
+        "assigned_queue": row.assigned_queue,
+        "assigned_agent": row.assigned_agent or "Unassigned",
+        "resolution_note": row.resolution_note,
+        "needs_review": bool(row.needs_review),
+        "model_version": row.model_version,
+        "inference_latency_ms": row.inference_latency_ms,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+    }
 
 
 @asynccontextmanager
@@ -24,7 +61,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="TicketRouter API",
     description="AI-powered customer support ticket management",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -34,7 +71,7 @@ app.add_middleware(
         origin.strip()
         for origin in os.getenv(
             "TICKETROUTER_CORS_ORIGINS",
-            "http://127.0.0.1:5173,http://localhost:5173,https://ticket-router-el-vijval.onrender.com"
+            "http://127.0.0.1:5173,http://localhost:5173,https://ticket-router-el-vijval.onrender.com",
         ).split(",")
         if origin.strip()
     ],
@@ -52,291 +89,201 @@ class TicketCreate(BaseModel):
     priority: str = "Medium"
 
 
+class TicketUpdate(BaseModel):
+    status: str | None = None
+    priority: str | None = None
+    assigned_queue: str | None = None
+    assigned_agent: str | None = None
+    resolution_note: str | None = None
+
+
 @app.get("/health")
 def health():
     return {
         "status": "healthy",
         "service": "TicketRouter",
+        "database": "sqlite" if IS_SQLITE else "postgres",
         "model_loaded": hasattr(app.state, "predictor"),
     }
 
 
+@app.get("/api/agents")
+def list_agents():
+    return {"agents": AVAILABLE_AGENTS}
+
+
 @app.post("/api/tickets", status_code=201)
-def create_ticket(ticket: TicketCreate):
-    if ticket.priority not in ["Low", "Medium", "High", "Urgent"]:
+def create_ticket(ticket: TicketCreate, db: Session = Depends(get_db)):
+    if ticket.priority not in ALLOWED_PRIORITIES:
         raise HTTPException(status_code=400, detail="Invalid priority")
 
-    predictor = app.state.predictor
+    prediction = app.state.predictor.predict(ticket.subject + " " + ticket.description)
+    needs_review = prediction["confidence"] < CONFIDENCE_THRESHOLD
+    assigned_queue = "Manual Review" if needs_review else prediction["predicted_queue"]
 
-    prediction = predictor.predict(
-        ticket.subject + " " + ticket.description
+    row = Ticket(
+        subject=ticket.subject.strip(),
+        description=ticket.description.strip(),
+        customer_name=ticket.customer_name.strip(),
+        customer_email=ticket.customer_email.strip(),
+        priority=ticket.priority,
+        status="Open",
+        predicted_queue=prediction["predicted_queue"],
+        confidence=float(prediction["confidence"]),
+        top_predictions=json.dumps(prediction["top_predictions"]),
+        assigned_queue=assigned_queue,
+        assigned_agent="Unassigned",
+        needs_review=needs_review,
+        model_version=prediction.get("model_version"),
+        inference_latency_ms=prediction.get("inference_latency_ms"),
     )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
 
-    needs_review = (
-        prediction["confidence"] < CONFIDENCE_THRESHOLD
-    )
+    row.ticket_number = f"TKT-{row.id:06d}"
+    db.commit()
+    db.refresh(row)
 
-    assigned_queue = (
-        "Manual Review"
-        if needs_review
-        else prediction["predicted_queue"]
-    )
-
-    with get_connection() as connection:
-        cursor = connection.execute(
-            """
-            INSERT INTO tickets (
-                subject, description, customer_name,
-                customer_email, priority, predicted_queue,
-                confidence, top_predictions, assigned_queue,
-                needs_review, model_version, inference_latency_ms
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ticket.subject,
-                ticket.description,
-                ticket.customer_name,
-                ticket.customer_email,
-                ticket.priority,
-                prediction["predicted_queue"],
-                prediction["confidence"],
-                json.dumps(prediction["top_predictions"]),
-                assigned_queue,
-                int(needs_review),
-                prediction["model_version"],
-                prediction["inference_latency_ms"],
-            ),
-        )
-
-        ticket_id = cursor.lastrowid
-        ticket_number = f"TKT-{ticket_id:06d}"
-
-        connection.execute(
-            "UPDATE tickets SET ticket_number = ? WHERE id = ?",
-            (ticket_number, ticket_id),
-        )
-
-        row = connection.execute(
-            "SELECT * FROM tickets WHERE id = ?",
-            (ticket_id,),
-        ).fetchone()
-
-    return dict(row) | {
-        "top_predictions": prediction["top_predictions"],
-        "needs_review": needs_review,
-    }
+    return serialize_ticket(row)
 
 
 @app.get("/api/tickets")
 def list_tickets(
     status: str | None = None,
     queue: str | None = None,
+    agent: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
 ):
-    query = "SELECT * FROM tickets WHERE 1=1"
-    params = []
-
+    q = db.query(Ticket)
     if status:
-        query += " AND status = ?"
-        params.append(status)
-
+        q = q.filter(Ticket.status == status)
     if queue:
-        query += " AND assigned_queue = ?"
-        params.append(queue)
+        q = q.filter(Ticket.assigned_queue == queue)
+    if agent:
+        q = q.filter(Ticket.assigned_agent == agent)
 
-    query += " ORDER BY id DESC LIMIT ?"
-    params.append(limit)
-
-    with get_connection() as connection:
-        rows = connection.execute(query, params).fetchall()
-
-    results = []
-
-    for row in rows:
-        item = dict(row)
-        item["top_predictions"] = json.loads(
-            item["top_predictions"] or "[]"
-        )
-        item["needs_review"] = bool(item["needs_review"])
-        results.append(item)
-
+    rows = q.order_by(Ticket.id.desc()).limit(limit).all()
+    results = [serialize_ticket(r) for r in rows]
     return {"count": len(results), "tickets": results}
 
 
 @app.get("/api/tickets/{ticket_id}")
-def get_ticket(ticket_id: int):
-    with get_connection() as connection:
-        row = connection.execute(
-            "SELECT * FROM tickets WHERE id = ?",
-            (ticket_id,),
-        ).fetchone()
-
+def get_ticket(ticket_id: int, db: Session = Depends(get_db)):
+    row = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Ticket not found")
-
-    result = dict(row)
-    result["top_predictions"] = json.loads(
-        result["top_predictions"] or "[]"
-    )
-    result["needs_review"] = bool(result["needs_review"])
-
-    return result
-
-
-class TicketUpdate(BaseModel):
-    status: str | None = None
-    priority: str | None = None
-    assigned_queue: str | None = None
-    assigned_agent: str | None = None
+    return serialize_ticket(row)
 
 
 @app.patch("/api/tickets/{ticket_id}")
-def update_ticket(ticket_id: int, update: TicketUpdate):
-
-    allowed_statuses = [
-        "Open", "In Progress", "Pending", "Resolved", "Closed"
-    ]
-
-    allowed_priorities = ["Low", "Medium", "High", "Urgent"]
-
+def update_ticket(ticket_id: int, update: TicketUpdate, db: Session = Depends(get_db)):
     changes = update.model_dump(exclude_unset=True)
-
     if not changes:
         raise HTTPException(status_code=400, detail="No updates provided")
-
-    if "status" in changes and changes["status"] not in allowed_statuses:
+    if "status" in changes and changes["status"] not in ALLOWED_STATUSES:
         raise HTTPException(status_code=400, detail="Invalid status")
-
-    if "priority" in changes and changes["priority"] not in allowed_priorities:
+    if "priority" in changes and changes["priority"] not in ALLOWED_PRIORITIES:
         raise HTTPException(status_code=400, detail="Invalid priority")
 
-    with get_connection() as connection:
+    row = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Ticket not found")
 
-        existing = connection.execute(
-            "SELECT * FROM tickets WHERE id = ?",
-            (ticket_id,),
-        ).fetchone()
+    for field, value in changes.items():
+        setattr(row, field, value)
 
-        if not existing:
-            raise HTTPException(status_code=404, detail="Ticket not found")
+    if changes.get("assigned_queue"):
+        row.needs_review = False
+    if changes.get("status") in ["Resolved", "Closed"]:
+        row.resolved_at = datetime.now(timezone.utc)
+    elif changes.get("status"):
+        row.resolved_at = None
 
-        fields = []
-        values = []
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(row)
+    return serialize_ticket(row)
 
-        for field, value in changes.items():
-            fields.append(f"{field} = ?")
-            values.append(value)
 
-        fields.append("updated_at = CURRENT_TIMESTAMP")
-
-        if changes.get("assigned_queue"):
-            fields.append("needs_review = 0")
-
-        if changes.get("status") in ["Resolved", "Closed"]:
-            fields.append("resolved_at = CURRENT_TIMESTAMP")
-
-        elif changes.get("status"):
-            fields.append("resolved_at = NULL")
-
-        values.append(ticket_id)
-
-        connection.execute(
-            f"UPDATE tickets SET {', '.join(fields)} WHERE id = ?",
-            values,
-        )
-
-        updated = connection.execute(
-            "SELECT * FROM tickets WHERE id = ?",
-            (ticket_id,),
-        ).fetchone()
-
-    result = dict(updated)
-    result["top_predictions"] = json.loads(
-        result["top_predictions"] or "[]"
-    )
-    result["needs_review"] = bool(result["needs_review"])
-
-    return result
+@app.delete("/api/tickets/{ticket_id}", status_code=204)
+def delete_ticket(ticket_id: int, db: Session = Depends(get_db)):
+    row = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
 
 
 @app.get("/api/reports/summary")
-def report_summary():
+def report_summary(db: Session = Depends(get_db)):
+    rows = db.query(Ticket).all()
+    totals = {
+        "total_tickets": len(rows),
+        "open_tickets": sum(1 for r in rows if r.status == "Open"),
+        "in_progress": sum(1 for r in rows if r.status == "In Progress"),
+        "pending": sum(1 for r in rows if r.status == "Pending"),
+        "resolved": sum(1 for r in rows if r.status == "Resolved"),
+        "closed": sum(1 for r in rows if r.status == "Closed"),
+        "needs_review": sum(1 for r in rows if r.needs_review),
+    }
 
-    with get_connection() as connection:
+    res_hours = []
+    for r in rows:
+        if r.resolved_at and r.created_at:
+            c = r.created_at.replace(tzinfo=timezone.utc) if r.created_at.tzinfo is None else r.created_at
+            res = r.resolved_at.replace(tzinfo=timezone.utc) if r.resolved_at.tzinfo is None else r.resolved_at
+            res_hours.append((res - c).total_seconds() / 3600.0)
 
-        totals = connection.execute("""
-            SELECT
-                COUNT(*) AS total_tickets,
-                SUM(CASE WHEN status = 'Open' THEN 1 ELSE 0 END) AS open_tickets,
-                SUM(CASE WHEN status = 'In Progress' THEN 1 ELSE 0 END) AS in_progress,
-                SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END) AS pending,
-                SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) AS resolved,
-                SUM(CASE WHEN status = 'Closed' THEN 1 ELSE 0 END) AS closed,
-                SUM(CASE WHEN needs_review = 1 THEN 1 ELSE 0 END) AS needs_review
-            FROM tickets
-        """).fetchone()
-
-        resolution = connection.execute("""
-            SELECT AVG(
-                (julianday(resolved_at) - julianday(created_at)) * 24
-            ) AS average_resolution_hours
-            FROM tickets
-            WHERE resolved_at IS NOT NULL
-        """).fetchone()
-
-        daily = connection.execute("""
-            SELECT
-                DATE(created_at) AS date,
-                COUNT(*) AS ticket_count
-            FROM tickets
-            WHERE created_at >= DATE('now', '-6 days')
-            GROUP BY DATE(created_at)
-            ORDER BY date
-        """).fetchall()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=6)).date()
+    daily_counts: dict[str, int] = {}
+    for r in rows:
+        if r.created_at:
+            d = r.created_at.date()
+            if d >= cutoff:
+                key = d.isoformat()
+                daily_counts[key] = daily_counts.get(key, 0) + 1
 
     return {
-        "summary": dict(totals),
-        "average_resolution_hours": (
-            round(resolution["average_resolution_hours"], 2)
-            if resolution["average_resolution_hours"] is not None
-            else None
-        ),
-        "daily_volume": [dict(row) for row in daily],
+        "summary": totals,
+        "average_resolution_hours": round(sum(res_hours) / len(res_hours), 2) if res_hours else None,
+        "daily_volume": [{"date": k, "ticket_count": v} for k, v in sorted(daily_counts.items())],
     }
 
 
 @app.get("/api/reports/queues")
-def report_queues():
-
-    with get_connection() as connection:
-
-        rows = connection.execute("""
-            SELECT
-                COALESCE(assigned_queue, 'Unassigned') AS queue,
-                COUNT(*) AS total_tickets,
-                SUM(CASE WHEN status = 'Open' THEN 1 ELSE 0 END) AS open_tickets,
-                SUM(CASE WHEN status = 'In Progress' THEN 1 ELSE 0 END) AS in_progress,
-                SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) AS resolved,
-                AVG(confidence) AS average_ai_confidence
-            FROM tickets
-            GROUP BY assigned_queue
-            ORDER BY total_tickets DESC
-        """).fetchall()
+def report_queues(db: Session = Depends(get_db)):
+    rows = db.query(Ticket).all()
+    buckets: dict[str, dict] = {}
+    for r in rows:
+        q = r.assigned_queue or "Unassigned"
+        b = buckets.setdefault(
+            q,
+            {
+                "queue": q,
+                "total_tickets": 0,
+                "open_tickets": 0,
+                "in_progress": 0,
+                "resolved": 0,
+                "_confs": [],
+            },
+        )
+        b["total_tickets"] += 1
+        if r.status == "Open":
+            b["open_tickets"] += 1
+        elif r.status == "In Progress":
+            b["in_progress"] += 1
+        elif r.status == "Resolved":
+            b["resolved"] += 1
+        if r.confidence is not None:
+            b["_confs"].append(r.confidence)
 
     results = []
-
-    for row in rows:
-        item = dict(row)
-
-        if item["average_ai_confidence"] is not None:
-            item["average_ai_confidence"] = round(
-                item["average_ai_confidence"], 4
-            )
-
-        results.append(item)
-
-    return {
-        "queue_count": len(results),
-        "queues": results,
-    }
+    for b in buckets.values():
+        confs = b.pop("_confs")
+        b["average_ai_confidence"] = round(sum(confs) / len(confs), 4) if confs else None
+        results.append(b)
+    results.sort(key=lambda x: x["total_tickets"], reverse=True)
+    return {"queue_count": len(results), "queues": results}
