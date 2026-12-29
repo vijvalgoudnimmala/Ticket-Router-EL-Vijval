@@ -1,61 +1,75 @@
 import os
-import sqlite3
-from pathlib import Path
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    Text,
+    create_engine,
+)
+from sqlalchemy.orm import declarative_base, sessionmaker
+
+RAW_URL = os.getenv("DATABASE_URL", "sqlite:///./tickets.db").strip()
+if RAW_URL.startswith("postgres://"):
+    DATABASE_URL = RAW_URL.replace("postgres://", "postgresql://", 1)
+else:
+    DATABASE_URL = RAW_URL
+
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+connect_args = {"check_same_thread": False} if IS_SQLITE else {}
+
+engine = create_engine(
+    DATABASE_URL,
+    connect_args=connect_args,
+    pool_pre_ping=True,
+)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
 
 
-DEFAULT_DB = Path(__file__).resolve().parents[1] / "ticketrouter.db"
+class Ticket(Base):
+    __tablename__ = "tickets"
 
+    id = Column(Integer, primary_key=True, index=True)
+    ticket_number = Column(String(32), unique=True, index=True, nullable=True)
+    subject = Column(String(200), nullable=False)
+    description = Column(Text, nullable=False)
+    customer_name = Column(String(100), nullable=False)
+    customer_email = Column(String(200), nullable=False)
+    priority = Column(String(20), nullable=False, default="Medium")
+    status = Column(String(30), nullable=False, default="Open", index=True)
 
-def get_connection():
-    db_path = os.getenv("TICKETROUTER_DB", str(DEFAULT_DB))
+    predicted_queue = Column(String(100), nullable=False)
+    confidence = Column(Float, nullable=False, default=0.0)
+    top_predictions = Column(Text, nullable=False, default="[]")
+    assigned_queue = Column(String(100), nullable=False, index=True)
+    assigned_agent = Column(String(120), nullable=True, default="Unassigned")
+    resolution_note = Column(Text, nullable=True)
 
-    connection = sqlite3.connect(db_path)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
+    needs_review = Column(Boolean, nullable=False, default=False)
+    model_version = Column(String(64), nullable=True)
+    inference_latency_ms = Column(Float, nullable=True)
 
-    return connection
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
 
 
 def init_db():
-    with get_connection() as connection:
+    Base.metadata.create_all(bind=engine)
 
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS tickets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticket_number TEXT UNIQUE,
-                subject TEXT NOT NULL,
-                description TEXT NOT NULL,
-                customer_name TEXT NOT NULL,
-                customer_email TEXT NOT NULL,
-                priority TEXT NOT NULL DEFAULT 'Medium',
-                status TEXT NOT NULL DEFAULT 'Open',
 
-                predicted_queue TEXT,
-                confidence REAL,
-                top_predictions TEXT,
-
-                assigned_queue TEXT,
-                assigned_agent TEXT,
-
-                needs_review INTEGER NOT NULL DEFAULT 0,
-
-                model_version TEXT,
-                inference_latency_ms REAL,
-
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                resolved_at TEXT
-            )
-        """)
-
-        connection.execute("""
-            CREATE INDEX IF NOT EXISTS idx_tickets_status
-            ON tickets(status)
-        """)
-
-        connection.execute("""
-            CREATE INDEX IF NOT EXISTS idx_tickets_queue
-            ON tickets(assigned_queue)
-        """)
-
-        connection.commit()
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
