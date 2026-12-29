@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ticket-router-el-vijval.onrender.com/sitemap.xml
