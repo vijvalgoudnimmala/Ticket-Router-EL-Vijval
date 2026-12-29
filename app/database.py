@@ -31,6 +31,17 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    email = Column(String(200), unique=True, index=True, nullable=False)
+    password_hash = Column(String(256), nullable=False)
+    role = Column(String(20), nullable=False, default="Customer")  # Admin, Manager, Agent, Customer
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
 class Ticket(Base):
     __tablename__ = "tickets"
 
@@ -39,7 +50,7 @@ class Ticket(Base):
     subject = Column(String(200), nullable=False)
     description = Column(Text, nullable=False)
     customer_name = Column(String(100), nullable=False)
-    customer_email = Column(String(200), nullable=False)
+    customer_email = Column(String(200), nullable=False, index=True)
     priority = Column(String(20), nullable=False, default="Medium")
     status = Column(String(30), nullable=False, default="Open", index=True)
 
