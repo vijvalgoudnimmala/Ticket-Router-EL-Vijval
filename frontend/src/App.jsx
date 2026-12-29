@@ -14,11 +14,14 @@ import {
   Headset,
   Sparkles,
   LogOut,
+  MapPin,
 } from "lucide-react";
 
 import ManagerDashboard from "./pages/ManagerDashboard";
 import AllTickets from "./pages/AllTickets";
 import SubmitTicket from "./pages/SubmitTicket";
+import TrackTicket from "./pages/TrackTicket";
+import AdminUsers from "./pages/AdminUsers";
 import AuthPage from "./pages/AuthPage";
 import "./App.css";
 
@@ -26,18 +29,20 @@ const navigation = {
   Manager: [
     { label: "Overview", icon: LayoutDashboard },
     { label: "All Tickets", icon: Ticket },
-    { label: "Team Performance", icon: Users },
+    { label: "Track Ticket", icon: MapPin },
+    { label: "Users & Audit", icon: Users },
     { label: "Reports & Analytics", icon: ChartNoAxesCombined },
     { label: "Settings", icon: Settings },
   ],
   Agent: [
-    { label: "My Workspace", icon: LayoutDashboard },
     { label: "My Tickets", icon: Inbox },
     { label: "All Tickets", icon: Ticket },
+    { label: "Track Ticket", icon: MapPin },
   ],
   Customer: [
     { label: "My Tickets", icon: Ticket },
     { label: "Submit Ticket", icon: PlusCircle },
+    { label: "Track Ticket", icon: MapPin },
   ],
 };
 
@@ -56,6 +61,7 @@ function App() {
   const [activePage, setActivePage] = useState(
     isStaff ? navigation.Manager[0].label : navigation.Customer[0].label
   );
+  const [trackRef, setTrackRef] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
@@ -76,6 +82,7 @@ function App() {
     localStorage.removeItem("tr_user");
     setUser(null);
     setToken("");
+    setTrackRef("");
   };
 
   const handleRoleChange = (event) => {
@@ -83,6 +90,11 @@ function App() {
     const nextRole = event.target.value;
     setRole(nextRole);
     setActivePage(navigation[nextRole][0].label);
+  };
+
+  const openTracker = (ticketNumber) => {
+    setTrackRef(ticketNumber);
+    setActivePage("Track Ticket");
   };
 
   if (!user || !token) {
@@ -225,8 +237,8 @@ function App() {
               <h2>Welcome back, {user.name}</h2>
               <p>
                 {role === "Customer"
-                  ? "Submit new support requests and track updates on your tickets."
-                  : "Monitor support operations, ticket routing, and team resolution from one place."}
+                  ? "Submit new support requests, track live delivery updates, and view resolution notes."
+                  : "Monitor support operations, ticket routing, user accounts, and resolution workflows."}
               </p>
             </div>
             <div className="date-display">
@@ -244,9 +256,13 @@ function App() {
           {role === "Manager" && activePage === "Overview" ? (
             <ManagerDashboard token={token} user={user} />
           ) : activePage === "All Tickets" || activePage === "My Tickets" ? (
-            <AllTickets token={token} user={user} isStaff={isStaff} />
+            <AllTickets token={token} user={user} isStaff={isStaff} onTrack={openTracker} />
+          ) : activePage === "Track Ticket" ? (
+            <TrackTicket token={token} initialRef={trackRef} />
+          ) : activePage === "Users & Audit" && isStaff ? (
+            <AdminUsers token={token} currentUser={user} />
           ) : role === "Customer" && activePage === "Submit Ticket" ? (
-            <SubmitTicket token={token} user={user} />
+            <SubmitTicket token={token} user={user} onTrack={openTracker} />
           ) : (
             <div className="placeholder-panel">
               <h3>{activePage}</h3>
