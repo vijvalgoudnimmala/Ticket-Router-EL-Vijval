@@ -6,6 +6,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     Float,
+    ForeignKey,
     Integer,
     String,
     Text,
@@ -46,7 +47,7 @@ class Ticket(Base):
     __tablename__ = "tickets"
 
     id = Column(Integer, primary_key=True, index=True)
-    ticket_number = Column(String(32), unique=True, index=True, nullable=True)
+    ticket_number = Column(String(32), unique=True, index=True, nullable=False)
     subject = Column(String(200), nullable=False)
     description = Column(Text, nullable=False)
     customer_name = Column(String(100), nullable=False)
@@ -72,6 +73,28 @@ class Ticket(Base):
         onupdate=lambda: datetime.now(timezone.utc),
     )
     resolved_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class TicketEvent(Base):
+    __tablename__ = "ticket_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ticket_id = Column(Integer, ForeignKey("tickets.id", ondelete="CASCADE"), index=True, nullable=False)
+    step = Column(String(80), nullable=False)
+    detail = Column(Text, nullable=True)
+    actor = Column(String(120), nullable=False, default="System")
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    entity_type = Column(String(40), nullable=False)  # "ticket" | "user"
+    entity_ref = Column(String(120), nullable=False)  # e.g. TKT-8F3K9A2Q or user email
+    summary = Column(Text, nullable=False)
+    deleted_by = Column(String(120), nullable=False)
+    deleted_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 def init_db():
