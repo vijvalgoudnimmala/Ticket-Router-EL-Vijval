@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Lock, Send, Sparkles } from "lucide-react";
+import { CheckCircle2, Lock, Send, Sparkles, X } from "lucide-react";
 
 const API_BASE =
   import.meta.env.VITE_API_URL || "https://ticketrouter-api-vijval.onrender.com";
@@ -18,6 +18,7 @@ export default function SubmitTicket({ token, user, onTrack }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [created, setCreated] = useState(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   // Live AI Routing Preview state
   const [preview, setPreview] = useState(null);
@@ -55,13 +56,27 @@ export default function SubmitTicket({ token, user, onTrack }) {
     return () => clearTimeout(timer);
   }, [subject, description]);
 
-  async function handleSubmit(e) {
+  useEffect(() => {
+    if (!confirmOpen) return;
+    function onKeyDown(e) {
+      if (e.key === "Escape" && !submitting) setConfirmOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmOpen, submitting]);
+
+  function handleFormSubmit(e) {
     e.preventDefault();
     setError("");
     if (subject.trim().length < 3 || description.trim().length < 5) {
       setError("Please enter a subject (3+ chars) and description (5+ chars).");
       return;
     }
+    setConfirmOpen(true);
+  }
+
+  async function confirmAndSubmit() {
+    setError("");
     setSubmitting(true);
     try {
       const res = await fetch(`${API_BASE}/api/tickets`, {
@@ -85,8 +100,10 @@ export default function SubmitTicket({ token, user, onTrack }) {
       setDescription("");
       setPriority("Medium");
       setPreview(null);
+      setConfirmOpen(false);
     } catch (err) {
       setError(err.message);
+      setConfirmOpen(false);
     } finally {
       setSubmitting(false);
     }
@@ -94,6 +111,119 @@ export default function SubmitTicket({ token, user, onTrack }) {
 
   return (
     <div style={{ maxWidth: "720px", display: "flex", flexDirection: "column", gap: "16px" }}>
+      {/* Confirm Submit Ticket Dialog Panel */}
+      {confirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="submit-dialog-title"
+          onClick={() => !submitting && setConfirmOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1000,
+            background: "rgba(11, 18, 32, 0.45)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: "460px",
+              background: "#ffffff",
+              border: "1px solid #e2e8f0",
+              borderRadius: "16px",
+              padding: "24px",
+              boxShadow: "0 20px 50px rgba(15, 23, 42, 0.18)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "14px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+              <div>
+                <h3
+                  id="submit-dialog-title"
+                  style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0b1220" }}
+                >
+                  Confirm Ticket Submission
+                </h3>
+                <p style={{ margin: "3px 0 0", fontSize: "13px", color: "#64748b" }}>
+                  Review your ticket details before sending it to AI routing.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setConfirmOpen(false)}
+                aria-label="Close confirmation dialog"
+                style={{ background: "transparent", border: "none", color: "#64748b", cursor: "pointer", padding: "2px" }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: "12px",
+                padding: "14px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                fontSize: "13px",
+              }}
+            >
+              <div style={summaryRow}>
+                <span style={summaryLabel}>From</span>
+                <strong style={summaryValue}>{customerName} ({customerEmail})</strong>
+              </div>
+              <div style={summaryRow}>
+                <span style={summaryLabel}>Subject</span>
+                <strong style={summaryValue}>{subject.trim()}</strong>
+              </div>
+              <div style={summaryRow}>
+                <span style={summaryLabel}>Priority</span>
+                <strong style={summaryValue}>{priority} — {SLA_LABEL[priority]}</strong>
+              </div>
+              {preview?.assigned_queue && (
+                <div style={summaryRow}>
+                  <span style={summaryLabel}>Predicted Queue</span>
+                  <strong style={{ ...summaryValue, color: "#2563eb" }}>
+                    {preview.assigned_queue} ({Math.round((preview.confidence || 0) * 100)}%)
+                  </strong>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "4px" }}>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setConfirmOpen(false)}
+                style={btnSecondary}
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={confirmAndSubmit}
+                style={{ ...btnPrimary, display: "inline-flex", alignItems: "center", gap: "8px" }}
+              >
+                <Send size={14} /> {submitting ? "Submitting..." : "Confirm & Submit"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {created && (
         <div
           style={{
@@ -127,7 +257,7 @@ export default function SubmitTicket({ token, user, onTrack }) {
       )}
 
       <form
-        onSubmit={handleSubmit}
+        onSubmit={handleFormSubmit}
         style={{
           background: "#fff",
           border: "1px solid #e6ebf2",
@@ -285,6 +415,11 @@ const inputStyle = {
 const readonlyStyle = {
   ...inputStyle, background: "#f1f5f9", color: "#475569", cursor: "not-allowed",
 };
+const summaryRow = {
+  display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px",
+};
+const summaryLabel = { color: "#64748b", fontWeight: 500, flexShrink: 0 };
+const summaryValue = { color: "#0b1220", fontWeight: 600, textAlign: "right" };
 const btnPrimary = {
   padding: "10px 18px", borderRadius: "9px", border: "none",
   background: "#2563eb", color: "#fff", fontSize: "13.5px", fontWeight: 600, cursor: "pointer",
