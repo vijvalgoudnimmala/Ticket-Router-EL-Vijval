@@ -283,6 +283,30 @@ def list_agents():
     return {"agents": AVAILABLE_AGENTS}
 
 
+
+
+class PredictPreviewRequest(BaseModel):
+    subject: str = ""
+    description: str = ""
+
+
+@app.post("/api/predict-preview")
+def predict_preview(body: PredictPreviewRequest):
+    combined = f"{body.subject} {body.description}".strip()
+    if len(combined) < 5:
+        raise HTTPException(status_code=400, detail="Provide more text for preview")
+    prediction = app.state.predictor.predict(combined)
+    needs_review = prediction["confidence"] < CONFIDENCE_THRESHOLD
+    return {
+        "predicted_queue": prediction["predicted_queue"],
+        "assigned_queue": "Manual Review" if needs_review else prediction["predicted_queue"],
+        "confidence": float(prediction["confidence"]),
+        "needs_review": needs_review,
+        "top_predictions": prediction["top_predictions"],
+        "inference_latency_ms": prediction.get("inference_latency_ms"),
+    }
+
+
 @app.post("/api/tickets", status_code=201)
 def create_ticket(
     ticket: TicketCreate,
