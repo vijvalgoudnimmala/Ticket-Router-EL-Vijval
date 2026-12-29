@@ -10,9 +10,10 @@ from datetime import datetime, timedelta, timezone
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.database import IS_SQLITE, Ticket, User, get_db, init_db
+from app.database import IS_SQLITE, AuditLog, Ticket, TicketEvent, User, get_db, init_db
 from app.predictor import TicketPredictor
 
 CONFIDENCE_THRESHOLD = 0.60
@@ -27,10 +28,26 @@ AVAILABLE_AGENTS = [
 ]
 ALLOWED_STATUSES = ["Open", "In Progress", "Pending", "Resolved", "Closed"]
 ALLOWED_PRIORITIES = ["Low", "Medium", "High", "Urgent"]
+ALLOWED_ROLES = ["Customer", "Agent", "Manager", "Admin"]
+SLA_HOURS = {"Urgent": 2, "High": 6, "Medium": 24, "Low": 48}
+TICKET_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # Excludes confusing 0/O/1/I
 
 AUTH_SECRET = os.getenv("AUTH_SECRET", "ticketrouter-change-this-secret").encode()
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@ticketrouter.app").strip().lower()
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin@1234")
+
+
+def generate_ticket_number(db: Session) -> str:
+    for _ in range(20):
+        code = "".join(secrets.choice(TICKET_ALPHABET) for _ in range(8))
+        candidate = f"TKT-{code}"
+        if not db.query(Ticket.id).filter(Ticket.ticket_number == candidate).first():
+            return candidate
+    return f"TKT-{secrets.token_hex(5).upper()}"
+
+
+def log_event(db: Session, ticket_id: int, step: str, detail: str, actor: str = "System"):
+    db.add(TicketEvent(ticket_id=ticket_id, step=step, detail=detail, actor=actor))
 
 
 def hash_password(password: str) -> str:
@@ -85,6 +102,12 @@ def require_staff(user: dict = Depends(require_user)) -> dict:
     return user
 
 
+def require_admin(user: dict = Depends(require_user)) -> dict:
+    if user.get("role") not in ["Admin", "Manager"]:
+        raise HTTPException(status_code=403, detail="Admin or Manager access required")
+    return user
+
+
 def seed_admin():
     db = next(get_db())
     try:
@@ -104,6 +127,12 @@ def seed_admin():
 
 
 def serialize_ticket(row: Ticket) -> dict:
+    sla_h = SLA_HOURS.get(row.priority, 24)
+    created = row.created_at
+    if created and created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    sla_due = (created + timedelta(hours=sla_h)).isoformat() if created else None
+
     return {
         "id": row.id,
         "ticket_number": row.ticket_number,
@@ -122,9 +151,21 @@ def serialize_ticket(row: Ticket) -> dict:
         "needs_review": bool(row.needs_review),
         "model_version": row.model_version,
         "inference_latency_ms": row.inference_latency_ms,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "sla_hours": sla_h,
+        "sla_due_at": sla_due,
+        "created_at": created.isoformat() if created else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
         "resolved_at": row.resolved_at.isoformat() if row.resolved_at else None,
+    }
+
+
+def serialize_event(ev: TicketEvent) -> dict:
+    return {
+        "id": ev.id,
+        "step": ev.step,
+        "detail": ev.detail,
+        "actor": ev.actor,
+        "created_at": ev.created_at.isoformat() if ev.created_at else None,
     }
 
 
@@ -138,8 +179,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="TicketRouter API",
-    description="AI-powered customer support ticket management with Auth & RBAC",
-    version="2.1.0",
+    description="AI-powered support ticket platform with Auth, RBAC, Timeline Tracking & Audit Logs",
+    version="2.2.0",
     lifespan=lifespan,
 )
 
@@ -168,6 +209,10 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class RoleUpdate(BaseModel):
+    role: str
 
 
 class TicketCreate(BaseModel):
@@ -250,15 +295,18 @@ def create_ticket(
     auth_user = decode_token(authorization)
     customer_email = ticket.customer_email.strip().lower()
     customer_name = ticket.customer_name.strip()
+    actor = customer_name
     if auth_user and auth_user.get("role") == "Customer":
         customer_email = auth_user["email"]
         customer_name = auth_user.get("name") or customer_name
+        actor = customer_name
 
     prediction = app.state.predictor.predict(ticket.subject + " " + ticket.description)
     needs_review = prediction["confidence"] < CONFIDENCE_THRESHOLD
     assigned_queue = "Manual Review" if needs_review else prediction["predicted_queue"]
 
     row = Ticket(
+        ticket_number=generate_ticket_number(db),
         subject=ticket.subject.strip(),
         description=ticket.description.strip(),
         customer_name=customer_name,
@@ -278,9 +326,26 @@ def create_ticket(
     db.commit()
     db.refresh(row)
 
-    row.ticket_number = f"TKT-{row.id:06d}"
+    # Record initial timeline steps for Amazon-style tracker
+    log_event(db, row.id, "Ticket Submitted", f"Received from {customer_name} ({ticket.priority} priority)", actor)
+    conf_pct = round(float(prediction["confidence"]) * 100)
+    if needs_review:
+        log_event(
+            db,
+            row.id,
+            "Flagged for Manual Review",
+            f"AI predicted {prediction['predicted_queue']} at {conf_pct}% confidence (< {int(CONFIDENCE_THRESHOLD * 100)}% threshold)",
+            "AI Router",
+        )
+    else:
+        log_event(
+            db,
+            row.id,
+            "AI Routed",
+            f"Assigned to {assigned_queue} queue ({conf_pct}% confidence)",
+            "AI Router",
+        )
     db.commit()
-    db.refresh(row)
     return serialize_ticket(row)
 
 
@@ -308,6 +373,36 @@ def list_tickets(
     rows = q.order_by(Ticket.id.desc()).limit(limit).all()
     results = [serialize_ticket(r) for r in rows]
     return {"count": len(results), "tickets": results}
+
+
+@app.get("/api/tickets/{ticket_ref}/track")
+def track_ticket(
+    ticket_ref: str,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    ref = ticket_ref.strip()
+    if ref.isdigit():
+        row = db.query(Ticket).filter(Ticket.id == int(ref)).first()
+    else:
+        row = db.query(Ticket).filter(Ticket.ticket_number == ref.upper()).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+
+    auth_user = decode_token(authorization)
+    if auth_user and auth_user.get("role") == "Customer" and row.customer_email != auth_user["email"]:
+        raise HTTPException(status_code=403, detail="You can only track your own tickets")
+
+    events = (
+        db.query(TicketEvent)
+        .filter(TicketEvent.ticket_id == row.id)
+        .order_by(TicketEvent.created_at.asc(), TicketEvent.id.asc())
+        .all()
+    )
+    return {
+        "ticket": serialize_ticket(row),
+        "events": [serialize_event(ev) for ev in events],
+    }
 
 
 @app.get("/api/tickets/{ticket_id}")
@@ -344,6 +439,26 @@ def update_ticket(
     if not row:
         raise HTTPException(status_code=404, detail="Ticket not found")
 
+    actor = user.get("name") or user.get("email") or "Staff"
+
+    if "assigned_agent" in changes and changes["assigned_agent"] != row.assigned_agent:
+        log_event(db, row.id, "Agent Assigned", f"Assigned to {changes['assigned_agent']}", actor)
+    if "assigned_queue" in changes and changes["assigned_queue"] != row.assigned_queue:
+        log_event(db, row.id, "Queue Updated", f"Moved to {changes['assigned_queue']}", actor)
+    if "priority" in changes and changes["priority"] != row.priority:
+        log_event(db, row.id, "Priority Changed", f"Changed to {changes['priority']}", actor)
+    if "status" in changes and changes["status"] != row.status:
+        note = changes.get("resolution_note") or ""
+        step_name = (
+            "Ticket Resolved"
+            if changes["status"] == "Resolved"
+            else "Ticket Reopened"
+            if changes["status"] == "Open" and row.status in ["Resolved", "Closed"]
+            else f"Status: {changes['status']}"
+        )
+        detail = note if note else f"Status updated from {row.status} to {changes['status']}"
+        log_event(db, row.id, step_name, detail, actor)
+
     for field, value in changes.items():
         setattr(row, field, value)
 
@@ -369,9 +484,106 @@ def delete_ticket(
     row = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Ticket not found")
+
+    db.add(
+        AuditLog(
+            entity_type="ticket",
+            entity_ref=row.ticket_number,
+            summary=f"Deleted ticket '{row.subject}' ({row.customer_email})",
+            deleted_by=user.get("email") or "admin",
+        )
+    )
+    db.query(TicketEvent).filter(TicketEvent.ticket_id == row.id).delete()
     db.delete(row)
     db.commit()
     return Response(status_code=204)
+
+
+# ---------------- Admin User Management & Audit Log ----------------
+@app.get("/api/admin/users")
+def list_users(user: dict = Depends(require_admin), db: Session = Depends(get_db)):
+    users = db.query(User).order_by(User.id.desc()).all()
+    counts = dict(
+        db.query(Ticket.customer_email, func.count(Ticket.id))
+        .group_by(Ticket.customer_email)
+        .all()
+    )
+    return {
+        "count": len(users),
+        "users": [
+            {
+                "id": u.id,
+                "name": u.name,
+                "email": u.email,
+                "role": u.role,
+                "ticket_count": counts.get(u.email, 0),
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in users
+        ],
+    }
+
+
+@app.patch("/api/admin/users/{user_id}")
+def update_user_role(
+    user_id: int,
+    body: RoleUpdate,
+    admin: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if body.role not in ALLOWED_ROLES:
+        raise HTTPException(status_code=400, detail=f"Role must be one of {ALLOWED_ROLES}")
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    target.role = body.role
+    db.commit()
+    db.refresh(target)
+    return {"id": target.id, "name": target.name, "email": target.email, "role": target.role}
+
+
+@app.delete("/api/admin/users/{user_id}", status_code=204)
+def delete_user(
+    user_id: int,
+    admin: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.id == admin.get("id"):
+        raise HTTPException(status_code=400, detail="You cannot delete your own active admin account")
+
+    db.add(
+        AuditLog(
+            entity_type="user",
+            entity_ref=target.email,
+            summary=f"Permanently deleted {target.role} account '{target.name}'",
+            deleted_by=admin.get("email") or "admin",
+        )
+    )
+    db.delete(target)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.get("/api/admin/audit")
+def list_audit_logs(admin: dict = Depends(require_admin), db: Session = Depends(get_db)):
+    logs = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(50).all()
+    return {
+        "count": len(logs),
+        "logs": [
+            {
+                "id": l.id,
+                "entity_type": l.entity_type,
+                "entity_ref": l.entity_ref,
+                "summary": l.summary,
+                "deleted_by": l.deleted_by,
+                "deleted_at": l.deleted_at.isoformat() if l.deleted_at else None,
+            }
+            for l in logs
+        ],
+    }
 
 
 @app.get("/api/reports/summary")
