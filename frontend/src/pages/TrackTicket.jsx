@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, Search, Sparkles } from "lucide-react";
+import { CheckCircle2, Clock, Search, Sparkles, UserCheck } from "lucide-react";
 
 const API_BASE =
   import.meta.env.VITE_API_URL || "https://ticketrouter-api-vijval.onrender.com";
@@ -37,8 +37,23 @@ function slaText(ticket) {
 export default function TrackTicket({ token, initialRef = "" }) {
   const [query, setQuery] = useState(initialRef);
   const [data, setData] = useState(null);
+  const [recentTickets, setRecentTickets] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+
+  async function loadRecent() {
+    try {
+      const res = await fetch(`${API_BASE}/api/tickets?limit=25`, { headers: authHeaders });
+      if (res.ok) {
+        const json = await res.json();
+        setRecentTickets(json.tickets || []);
+      }
+    } catch {
+      // silent fallback
+    }
+  }
 
   async function lookup(ref) {
     const cleaned = (ref || "").trim();
@@ -46,9 +61,10 @@ export default function TrackTicket({ token, initialRef = "" }) {
     setLoading(true);
     setError("");
     setData(null);
+    setQuery(cleaned);
     try {
       const res = await fetch(`${API_BASE}/api/tickets/${encodeURIComponent(cleaned)}/track`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: authHeaders,
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.detail || `Ticket not found (${res.status})`);
@@ -61,8 +77,11 @@ export default function TrackTicket({ token, initialRef = "" }) {
   }
 
   useEffect(() => {
+    loadRecent();
+  }, [token]);
+
+  useEffect(() => {
     if (initialRef) {
-      setQuery(initialRef);
       lookup(initialRef);
     }
   }, [initialRef]);
@@ -72,8 +91,8 @@ export default function TrackTicket({ token, initialRef = "" }) {
   const sla = slaText(ticket);
 
   return (
-    <div style={{ maxWidth: "780px", display: "flex", flexDirection: "column", gap: "18px" }}>
-      {/* Search Bar */}
+    <div style={{ maxWidth: "820px", display: "flex", flexDirection: "column", gap: "18px" }}>
+      {/* Optional Direct Code Search */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -93,7 +112,7 @@ export default function TrackTicket({ token, initialRef = "" }) {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Enter your ticket ID (e.g. TKT-8F3K9A2Q)"
+            placeholder="Search ticket ID (e.g. TKT-8F3K9A2Q) or pick one below..."
             style={{
               width: "100%",
               boxSizing: "border-box",
@@ -119,7 +138,7 @@ export default function TrackTicket({ token, initialRef = "" }) {
             cursor: "pointer",
           }}
         >
-          {loading ? "Tracking..." : "Track Ticket"}
+          {loading ? "Loading..." : "Track"}
         </button>
       </form>
 
@@ -129,9 +148,9 @@ export default function TrackTicket({ token, initialRef = "" }) {
         </div>
       )}
 
+      {/* Selected Ticket Journey */}
       {ticket && (
         <>
-          {/* Ticket Summary Header */}
           <div style={cardStyle}>
             <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "10px", marginBottom: "10px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -140,6 +159,13 @@ export default function TrackTicket({ token, initialRef = "" }) {
                 </strong>
                 <span style={chipStyle("#eff6ff", "#1d4ed8", "#dbeafe")}>{ticket.status}</span>
                 <span style={chipStyle("#f1f5f9", "#334155", "#cbd5e1")}>{ticket.priority}</span>
+                {ticket.assigned_agent && ticket.assigned_agent !== "Unassigned" ? (
+                  <span style={{ ...chipStyle("#ecfdf5", "#047857", "#a7f3d0"), display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <UserCheck size={12} /> Handled by {ticket.assigned_agent}
+                  </span>
+                ) : (
+                  <span style={chipStyle("#fef3c7", "#b45309", "#fde68a")}>Awaiting Agent Claim</span>
+                )}
               </div>
               {sla && (
                 <span style={{ ...chipStyle(sla.bg, sla.color, sla.border), display: "inline-flex", alignItems: "center", gap: "5px" }}>
@@ -147,20 +173,20 @@ export default function TrackTicket({ token, initialRef = "" }) {
                 </span>
               )}
             </div>
+
             <h3 style={{ margin: "0 0 6px", fontSize: "17px", color: "#0b1220" }}>{ticket.subject}</h3>
             <p style={{ margin: "0 0 10px", fontSize: "13.5px", color: "#475569", lineHeight: 1.55 }}>{ticket.description}</p>
             <div style={{ fontSize: "12.5px", color: "#64748b" }}>
-              Customer: <strong>{ticket.customer_name}</strong> · Assigned Agent: <strong>{ticket.assigned_agent || "Unassigned"}</strong>
+              Customer: <strong>{ticket.customer_name}</strong> · Queue: <strong>{ticket.assigned_queue}</strong>
             </div>
 
-            {/* Unique AI Routing Explainer */}
             {Array.isArray(ticket.top_predictions) && ticket.top_predictions.length > 0 && (
               <div style={{ marginTop: "14px", padding: "12px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "8px" }}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
                     <Sparkles size={13} color="#2563eb" /> AI Routing Breakdown
                   </span>
-                  <span>{ticket.inference_latency_ms ? `${ticket.inference_latency_ms.toFixed(2)} ms` : "FastText / ML"}</span>
+                  <span>{ticket.inference_latency_ms ? `${ticket.inference_latency_ms.toFixed(2)} ms` : "ML Router"}</span>
                 </div>
                 {ticket.top_predictions.slice(0, 2).map((p, idx) => {
                   const pct = Math.round((p.probability ?? p.confidence ?? 0) * 100);
@@ -178,13 +204,10 @@ export default function TrackTicket({ token, initialRef = "" }) {
             )}
           </div>
 
-          {/* Amazon-Style Vertical Delivery Timeline */}
+          {/* Vertical Amazon-Style Timeline */}
           <div style={cardStyle}>
-            <h4 style={{ margin: "0 0 18px", fontSize: "15px", color: "#0b1220" }}>
-              Live Ticket Journey
-            </h4>
+            <h4 style={{ margin: "0 0 18px", fontSize: "15px", color: "#0b1220" }}>Live Ticket Journey</h4>
             <div style={{ position: "relative", paddingLeft: "28px" }}>
-              {/* Vertical connector line */}
               <div
                 style={{
                   position: "absolute",
@@ -208,9 +231,9 @@ export default function TrackTicket({ token, initialRef = "" }) {
                         width: "20px",
                         height: "20px",
                         borderRadius: "50%",
-                        background: isResolved ? "#10b981" : isLast ? "#2563eb" : "#ffffff",
+                        background: isResolved ? "#10b981" : isLast ? "#2563eb" : "#fff",
                         border: `2px solid ${isResolved ? "#10b981" : "#2563eb"}`,
-                        color: isResolved || isLast ? "#ffffff" : "#2563eb",
+                        color: isResolved || isLast ? "#fff" : "#2563eb",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
@@ -222,9 +245,7 @@ export default function TrackTicket({ token, initialRef = "" }) {
                       <strong style={{ fontSize: "14px", color: "#0b1220" }}>{ev.step}</strong>
                       <span style={{ fontSize: "12px", color: "#64748b" }}>{formatDate(ev.created_at)}</span>
                     </div>
-                    {ev.detail && (
-                      <p style={{ margin: "3px 0 2px", fontSize: "13px", color: "#475569" }}>{ev.detail}</p>
-                    )}
+                    {ev.detail && <p style={{ margin: "3px 0 2px", fontSize: "13px", color: "#475569" }}>{ev.detail}</p>}
                     <span style={{ fontSize: "11.5px", color: "#94a3b8" }}>Updated by: {ev.actor}</span>
                   </div>
                 );
@@ -233,6 +254,68 @@ export default function TrackTicket({ token, initialRef = "" }) {
           </div>
         </>
       )}
+
+      {/* Easy-Pick Ticket List Below */}
+      <div style={cardStyle}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+          <h4 style={{ margin: 0, fontSize: "14.5px", color: "#0b1220" }}>
+            Click a Ticket to Track ({recentTickets.length})
+          </h4>
+          <button
+            type="button"
+            onClick={loadRecent}
+            style={{ border: "1px solid #cbd5e1", background: "#fff", borderRadius: "7px", padding: "5px 10px", fontSize: "12px", cursor: "pointer" }}
+          >
+            Refresh
+          </button>
+        </div>
+
+        {recentTickets.length === 0 ? (
+          <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>No tickets yet.</p>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {recentTickets.map((t) => {
+              const selected = ticket?.id === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => lookup(t.ticket_number)}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "12px 14px",
+                    borderRadius: "11px",
+                    border: selected ? "1.5px solid #2563eb" : "1px solid #e2e8f0",
+                    background: selected ? "#eff6ff" : "#f8fafc",
+                    cursor: "pointer",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: "11.5px", color: "#64748b", fontFamily: "JetBrains Mono, monospace", marginBottom: "2px" }}>
+                      {t.ticket_number} · {t.assigned_queue}
+                    </div>
+                    <strong style={{ fontSize: "13.5px", color: "#0b1220" }}>{t.subject}</strong>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <span style={{ fontSize: "11.5px", color: "#475569" }}>
+                      {t.assigned_agent && t.assigned_agent !== "Unassigned" ? t.assigned_agent : "Unassigned"}
+                    </span>
+                    <span style={chipStyle(t.status === "Resolved" ? "#ecfdf5" : "#fff", t.status === "Resolved" ? "#047857" : "#1d4ed8", t.status === "Resolved" ? "#a7f3d0" : "#dbeafe")}>
+                      {t.status}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
